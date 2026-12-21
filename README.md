@@ -21,6 +21,9 @@
 - **Join & Resume Existing Sessions**:
   - `tmlog join <recording.tmlog | rec-ID>` (or `tmlog -f recording.tmlog --join`)
   - Restores the last recorded window/split-pane layout with previous terminal output, drops into live interactive shells, and appends all new work and layout changes to the same `.tmlog` bundle.
+- **Chronological Markdown Report**:
+  - `tmlog -f recording.tmlog --report [report.md]` (or `tmlog report <recording.tmlog | rec-ID> [--output report.md]`)
+  - Exports a single editable Markdown document ordered chronologically by timestamp from start to end, containing session metadata, all commands/outputs (ANSI-cleaned), and layout/pane events.
 
 ## Recording Limitations
 

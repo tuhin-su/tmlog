@@ -47,6 +47,7 @@ source "${TMLOG_LIB_DIR}/core/state.sh"
 source "${TMLOG_LIB_DIR}/format/manifest.sh"
 source "${TMLOG_LIB_DIR}/format/streams.sh"
 source "${TMLOG_LIB_DIR}/format/index.sh"
+source "${TMLOG_LIB_DIR}/format/report.sh"
 
 # Recorder modules
 source "${TMLOG_LIB_DIR}/recorder/events.sh"
@@ -110,11 +111,14 @@ tmlog v${TMLOG_VERSION} — tmux Session Recorder, Event Logger & Playback Engin
 Usage:
   tmlog <command> [options]
   tmlog -f <recording.tmlog> --playback [SPEED]
+  tmlog -f <recording.tmlog> --join
+  tmlog -f <recording.tmlog> --report [OUTPUT_MD_PATH]
 
 Recording Commands:
   start       Record full session (default), --window INDEX, or --pane ID into PWD
   stop        Stop active recording(s) (--pane, --window, --session, --all)
   join <ID>   Restore a stopped .tmlog session's last layout/output & append new work
+  report <ID> Export a chronological Markdown report (.md) from start to end
   status      Show currently active recordings
   list        List all tracked recordings
   show [ID]   Show detailed metadata for a recording
@@ -149,6 +153,8 @@ main() {
     local flag_file=""
     local flag_playback=0
     local flag_join=0
+    local flag_report=0
+    local flag_report_out=""
     local flag_speed="1x"
     local -a passthrough=()
 
@@ -172,6 +178,15 @@ main() {
                 flag_join=1
                 shift
                 ;;
+            --report)
+                flag_report=1
+                if [[ -n "${2:-}" && ! "${2:-}" == -* ]]; then
+                    flag_report_out="$2"
+                    shift 2
+                else
+                    shift
+                fi
+                ;;
             --json)    TMLOG_JSON=1; shift ;;
             --quiet)   TMLOG_QUIET=1; shift ;;
             --verbose) TMLOG_VERBOSE=1; shift ;;
@@ -179,7 +194,7 @@ main() {
             --help|-h)    cmd_help; exit 0 ;;
             --) shift; passthrough+=("$@"); break ;;
             *)
-                if [[ "$flag_playback" -eq 1 || "$flag_join" -eq 1 ]]; then
+                if [[ "$flag_playback" -eq 1 || "$flag_join" -eq 1 || "$flag_report" -eq 1 ]]; then
                     passthrough+=("$1")
                     shift
                 elif [[ "$1" == -* ]]; then
@@ -191,8 +206,9 @@ main() {
         esac
     done
 
-    if [[ "$flag_playback" -eq 1 && "$flag_join" -eq 1 ]]; then
-        die_usage "--playback and --join cannot be used together"
+    local mode_count=$((flag_playback + flag_join + flag_report))
+    if [[ "$mode_count" -gt 1 ]]; then
+        die_usage "--playback, --join, and --report cannot be used together"
     fi
 
     if [[ "$flag_playback" -eq 1 ]]; then
@@ -207,8 +223,18 @@ main() {
         exit 0
     fi
 
+    if [[ "$flag_report" -eq 1 ]]; then
+        [[ -n "$flag_file" ]] || die_usage "--report requires -f <recording.tmlog>"
+        if [[ -n "$flag_report_out" ]]; then
+            cmd_report "$flag_file" --output "$flag_report_out" "${passthrough[@]}"
+        else
+            cmd_report "$flag_file" "${passthrough[@]}"
+        fi
+        exit 0
+    fi
+
     if [[ -n "$flag_file" ]]; then
-        die_usage "-f must be used with --playback or --join"
+        die_usage "-f must be used with --playback, --join, or --report"
     fi
 
     if [[ $# -eq 0 ]]; then
@@ -223,6 +249,7 @@ main() {
         start)    cmd_start "$@" ;;
         stop)     cmd_stop "$@" ;;
         join)     cmd_join "$@" ;;
+        report)   cmd_report "$@" ;;
         status)   cmd_status "$@" ;;
         list)     cmd_list "$@" ;;
         show)     cmd_show "$@" ;;

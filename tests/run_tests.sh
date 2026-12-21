@@ -420,5 +420,26 @@ else
     fail "23. Failed to create joined tmux session"
 fi
 
+# ---------------------------------------------------------------------------
+# 24. Markdown chronological report export (--report)
+# ---------------------------------------------------------------------------
+REPORT_MD="${TEST_ROOT}/investigation_report.md"
+"$TMLOG_BIN" -f "$sess_bundle" --report "$REPORT_MD" --quiet
+assert_file_mode "$REPORT_MD" "600" "24a. Report Markdown file created with 0600 permissions"
+python3 - "$REPORT_MD" <<'PYEOF'
+import sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    md = f.read()
+assert "# tmlog Session Report:" in md, "Missing report title"
+assert "## Chronological Timeline" in md, "Missing timeline section"
+assert "\x1b[" not in md, "ANSI escape codes were not stripped"
+p_orig = md.find("P0_MASTER")
+p_ansi = md.find("ANSI_GREEN_NESTED")
+p_join = md.find("JOIN_APPENDED_WORK")
+assert p_orig != -1 and p_ansi != -1 and p_join != -1, "Missing expected commands/output in report"
+assert p_orig < p_join, f"Chronological order wrong: {p_orig} vs {p_join}"
+PYEOF
+pass "24b. Report contains ANSI-cleaned commands/outputs in chronological timestamp order"
+
 printf '\nResults: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]
