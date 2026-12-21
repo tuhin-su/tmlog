@@ -8,7 +8,7 @@ events_install_hooks() {
     local hook_cmd="run-shell -b 'kill -USR1 ${monitor_pid} 2>/dev/null || true'"
 
     local hook
-    for hook in after-new-window after-split-window after-resize-pane pane-exited window-linked window-unlinked after-select-window after-select-pane; do
+    for hook in after-new-window after-split-window after-resize-pane pane-exited window-linked window-unlinked after-select-window after-select-pane window-renamed session-window-changed; do
         tmux_exec "$socket" set-hook -t "$session_id" "${hook}[900]" "$hook_cmd" 2>/dev/null || true
     done
 }
@@ -19,7 +19,7 @@ events_remove_hooks() {
     tmux_server_alive "$socket" || return 0
 
     local hook
-    for hook in after-new-window after-split-window after-resize-pane pane-exited window-linked window-unlinked after-select-window after-select-pane; do
+    for hook in after-new-window after-split-window after-resize-pane pane-exited window-linked window-unlinked after-select-window after-select-pane window-renamed session-window-changed; do
         tmux_exec "$socket" set-hook -u -t "$session_id" "${hook}[900]" 2>/dev/null || true
     done
 }

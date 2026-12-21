@@ -172,11 +172,25 @@ wait_for_jsonl_event "${sess_bundle}/events.jsonl" "window_switched" \
     && pass "8. window_switched event logged" \
     || fail "8. window_switched event missing"
 
-# 9. Pane resizing
+# 9. Pane resizing, window rename & zoom
 tmux -S "$SOCK" resize-pane -t "$WIN2_PANE" -y 10
 wait_for_jsonl_event "${sess_bundle}/events.jsonl" "layout_changed" \
-    && pass "9. layout_changed event logged on resize" \
-    || fail "9. layout_changed event missing"
+    && pass "9a. layout_changed event logged on resize" \
+    || fail "9a. layout_changed event missing"
+wait_for_jsonl_event "${sess_bundle}/events.jsonl" "pane_resized" \
+    && pass "9b. pane_resized (position & size) event logged" \
+    || fail "9b. pane_resized event missing"
+
+tmux -S "$SOCK" rename-window -t "$WIN2_PANE" "renamed-ssh"
+wait_for_jsonl_event "${sess_bundle}/events.jsonl" "window_renamed" \
+    && pass "9c. window_renamed event logged" \
+    || fail "9c. window_renamed event missing"
+
+tmux -S "$SOCK" resize-pane -Z -t "$WIN2_PANE"
+wait_for_jsonl_event "${sess_bundle}/events.jsonl" "window_zoomed" \
+    && pass "9d. window_zoomed event logged" \
+    || fail "9d. window_zoomed event missing"
+tmux -S "$SOCK" resize-pane -Z -t "$WIN2_PANE"
 
 # 7. Dynamic pane deletion
 tmux -S "$SOCK" kill-pane -t "$DYN_PANE"

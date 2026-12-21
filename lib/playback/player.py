@@ -502,11 +502,29 @@ class TmuxSessionReconstructor:
             rec_pid = ev.get("pane_id")
             if rec_pid in self.pane_map:
                 self._tmux("select-pane", "-t", self.pane_map[rec_pid][0])
+        elif etype == "window_renamed":
+            rec_wid = ev.get("window_id")
+            if rec_wid in self.win_map:
+                self._tmux("rename-window", "-t", self.win_map[rec_wid], ev.get("window_name", "win"))
+        elif etype == "window_moved":
+            rec_wid = ev.get("window_id")
+            new_idx = ev.get("window_index")
+            if rec_wid in self.win_map and new_idx is not None:
+                self._tmux("move-window", "-s", self.win_map[rec_wid], "-t", f"{self.play_session}:{new_idx}")
+        elif etype == "window_zoomed":
+            rec_pid = ev.get("pane_id")
+            if rec_pid in self.pane_map:
+                self._tmux("resize-pane", "-Z", "-t", self.pane_map[rec_pid][0])
         elif etype == "layout_changed":
             rec_wid = ev.get("window_id")
             layout = ev.get("layout")
-            if rec_wid in self.win_map and layout:
-                self._tmux("select-layout", "-t", self.win_map[rec_wid], layout)
+            if rec_wid in self.win_map:
+                w = ev.get("width")
+                h = ev.get("height")
+                if w and h:
+                    self._tmux("resize-window", "-t", self.win_map[rec_wid], "-x", str(w), "-y", str(h))
+                if layout:
+                    self._tmux("select-layout", "-t", self.win_map[rec_wid], layout)
 
     def teardown_session(self):
         for _, _, fd in self.pane_map.values():

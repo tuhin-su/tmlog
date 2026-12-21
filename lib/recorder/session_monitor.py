@@ -3,6 +3,7 @@
 
 import json
 import os
+import select
 import shlex
 import signal
 import subprocess
@@ -31,7 +32,7 @@ def get_session_snapshot(socket: str, session_id: str) -> dict | None:
         "-t",
         session_id,
         "-F",
-        "#{window_id}\t#{window_index}\t#{window_name}\t#{window_active}\t#{window_width}\t#{window_height}\t#{window_layout}",
+        "#{window_id}\t#{window_index}\t#{window_name}\t#{window_active}\t#{window_zoomed_flag}\t#{window_width}\t#{window_height}\t#{window_layout}",
     )
     if w_res.returncode != 0:
         return None
@@ -41,15 +42,16 @@ def get_session_snapshot(socket: str, session_id: str) -> dict | None:
     for line in w_res.stdout.splitlines():
         if not line.strip():
             continue
-        parts = line.split("\t", 6)
-        if len(parts) < 7:
+        parts = line.split("\t", 7)
+        if len(parts) < 8:
             continue
-        wid, widx, wname, wact, ww, wh, wlayout = parts
+        wid, widx, wname, wact, wzoom, ww, wh, wlayout = parts
         windows[wid] = {
             "window_id": wid,
             "window_index": int(widx) if widx.isdigit() else widx,
             "window_name": wname,
             "active": wact == "1",
+            "zoomed": wzoom == "1",
             "width": int(ww) if ww.isdigit() else 80,
             "height": int(wh) if wh.isdigit() else 24,
             "layout": wlayout,
@@ -190,15 +192,23 @@ def main() -> int:
     layouts_path = os.path.join(bundle_path, "layouts.jsonl")
 
     running = True
-    wake = False
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
 
     def _stop(_signum, _frame):
         nonlocal running
         running = False
+        try:
+            os.write(wake_w, b"x")
+        except OSError:
+            pass
 
     def _wake(_signum, _frame):
-        nonlocal wake
-        wake = True
+        try:
+            os.write(wake_w, b"w")
+        except OSError:
+            pass
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
@@ -227,10 +237,14 @@ def main() -> int:
     append_jsonl(layouts_path, {"ts_ms": ts0, "timestamp": now_iso(), "type": "initial_layout", **prev})
 
     while running:
-        time.sleep(0.25)
+        r, _, _ = select.select([wake_r], [], [], 0.15)
+        if r:
+            try:
+                os.read(wake_r, 1024)
+            except OSError:
+                pass
         if not running:
             break
-        wake = False
 
         raw_curr = get_session_snapshot(socket, session_id)
         if raw_curr is None:
@@ -297,13 +311,48 @@ def main() -> int:
                 "pane_id": curr["active_pane"],
             })
 
-        # Detect layout / resize changes per window
+        # Detect layout, resize, rename, move, and zoom changes per window
         for wid, w in curr["windows"].items():
             pw = prev["windows"].get(wid)
-            if pw and (pw["layout"] != w["layout"] or pw["width"] != w["width"] or pw["height"] != w["height"]):
+            if not pw:
+                continue
+            if pw["window_name"] != w["window_name"]:
+                append_jsonl(events_path, {
+                    "ts_ms": ts_now, "timestamp": now_iso(), "event": "window_renamed",
+                    "window_id": wid, "window_name": w["window_name"],
+                })
+            if pw["window_index"] != w["window_index"]:
+                append_jsonl(events_path, {
+                    "ts_ms": ts_now, "timestamp": now_iso(), "event": "window_moved",
+                    "window_id": wid, "window_index": w["window_index"],
+                })
+            if pw.get("zoomed") != w.get("zoomed"):
+                append_jsonl(events_path, {
+                    "ts_ms": ts_now, "timestamp": now_iso(), "event": "window_zoomed",
+                    "window_id": wid, "zoomed": w.get("zoomed", False),
+                    "pane_id": curr["active_pane"],
+                })
+            if pw["layout"] != w["layout"] or pw["width"] != w["width"] or pw["height"] != w["height"]:
                 append_jsonl(events_path, {
                     "ts_ms": ts_now, "timestamp": now_iso(), "event": "layout_changed",
                     "window_id": wid, "layout": w["layout"], "width": w["width"], "height": w["height"],
+                })
+                layout_changed = True
+
+        # Detect individual pane geometry/position/index changes
+        for pid, p in curr["panes"].items():
+            pp = prev["panes"].get(pid)
+            if pp and (
+                pp["width"] != p["width"] or pp["height"] != p["height"]
+                or pp["left"] != p["left"] or pp["top"] != p["top"]
+                or pp["pane_index"] != p["pane_index"]
+            ):
+                append_jsonl(events_path, {
+                    "ts_ms": ts_now, "timestamp": now_iso(), "event": "pane_resized",
+                    "pane_id": pid, "window_id": p["window_id"],
+                    "width": p["width"], "height": p["height"],
+                    "left": p["left"], "top": p["top"],
+                    "pane_index": p["pane_index"],
                 })
                 layout_changed = True
 
