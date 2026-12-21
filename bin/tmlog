@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# tmlog — Advanced standalone tmux session recorder, event logger & playback engine
+
+set -euo pipefail
+
+if [[ "${BASH_VERSINFO[0]}" -lt 5 ]]; then
+    printf '[error] tmlog requires Bash 5.0 or newer (found %s)\n' "${BASH_VERSION:-unknown}" >&2
+    exit 1
+fi
+
+command -v python3 >/dev/null 2>&1 || {
+    printf '[error] tmlog requires python3 (standard library only)\n' >&2
+    exit 1
+}
+
+# Capture invoking shell's working directory immediately
+INVOKING_PWD="$(pwd -P)"
+
+_resolve_lib_dir() {
+    if [[ -n "${TMLOG_LIB_DIR:-}" && -d "${TMLOG_LIB_DIR}" ]]; then
+        printf '%s' "$TMLOG_LIB_DIR"
+        return 0
+    fi
+    local self_path bin_dir prefix_dir
+    self_path="$(readlink -f -- "${BASH_SOURCE[0]}")"
+    bin_dir="$(dirname -- "$self_path")"
+    prefix_dir="$(dirname -- "$bin_dir")"
+
+    if [[ -d "${prefix_dir}/lib/tmlog" ]]; then
+        printf '%s' "${prefix_dir}/lib/tmlog"
+    elif [[ -d "${prefix_dir}/lib" ]]; then
+        printf '%s' "${prefix_dir}/lib"
+    else
+        printf '[error] Cannot locate tmlog library directory\n' >&2
+        exit 1
+    fi
+}
+
+TMLOG_LIB_DIR="$(_resolve_lib_dir)"
+
+# Core modules
+source "${TMLOG_LIB_DIR}/core/utils.sh"
+source "${TMLOG_LIB_DIR}/core/tmux.sh"
+source "${TMLOG_LIB_DIR}/core/state.sh"
+
+# Format modules
+source "${TMLOG_LIB_DIR}/format/manifest.sh"
+source "${TMLOG_LIB_DIR}/format/streams.sh"
+source "${TMLOG_LIB_DIR}/format/index.sh"
+
+# Recorder modules
+source "${TMLOG_LIB_DIR}/recorder/events.sh"
+source "${TMLOG_LIB_DIR}/recorder/pane.sh"
+source "${TMLOG_LIB_DIR}/recorder/window.sh"
+source "${TMLOG_LIB_DIR}/recorder/session.sh"
+
+# Playback modules
+source "${TMLOG_LIB_DIR}/playback/timeline.sh"
+source "${TMLOG_LIB_DIR}/playback/layout.sh"
+source "${TMLOG_LIB_DIR}/playback/controls.sh"
+source "${TMLOG_LIB_DIR}/playback/renderer.sh"
+source "${TMLOG_LIB_DIR}/playback/engine.sh"
+
+load_user_config() {
+    local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/tmlog/config"
+    [[ -f "$cfg" ]] || return 0
+
+    local line key val
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        [[ "$line" == *=* ]] || continue
+
+        key="${line%%=*}"
+        val="${line#*=}"
+        if [[ "$val" =~ ^\"(.*)\"$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
+            val="${BASH_REMATCH[1]}"
+        fi
+
+        case "$key" in
+            TMLOG_STATE_DIR)
+                TMLOG_STATE_DIR="$val"
+                TMLOG_RECORDS_DIR="${TMLOG_STATE_DIR}/records"
+                TMLOG_LOCK_FILE="${TMLOG_STATE_DIR}/state.lock"
+                TMLOG_NEXT_ID_FILE="${TMLOG_STATE_DIR}/next_id"
+                ;;
+            TMLOG_DEFAULT_OUTPUT) TMLOG_DEFAULT_OUTPUT="$val" ;;
+            TMLOG_QUIET) [[ "$val" == "1" || "$val" == "true" ]] && TMLOG_QUIET=1 ;;
+            TMLOG_VERBOSE) [[ "$val" == "1" || "$val" == "true" ]] && TMLOG_VERBOSE=1 ;;
+        esac
+    done < "$cfg"
+}
+
+cmd_version() {
+    if [[ "$TMLOG_JSON" -eq 1 ]]; then
+        printf '{"name":"tmlog","version":%s}\n' "$(json_escape "$TMLOG_VERSION")"
+    else
+        printf 'tmlog v%s\n' "$TMLOG_VERSION"
+    fi
+}
+
+cmd_help() {
+    cat <<EOF
+tmlog v${TMLOG_VERSION} — tmux Session Recorder, Event Logger & Playback Engine
+
+Usage:
+  tmlog <command> [options]
+  tmlog -f <recording.tmlog> --playback [SPEED]
+
+Recording Commands:
+  start       Record active pane, --window INDEX, or full --session into PWD
+  stop        Stop active recording(s) (--pane, --window, --session, --all)
+  status      Show currently active recordings
+  list        List all tracked recordings
+  show [ID]   Show detailed metadata for a recording
+
+Playback Commands:
+  playback <recording.tmlog> [options]
+    --speed SPEED         0.25x, 0.5x, 1x (default), 2x, 3x, 5x, 10x
+    --window INDEX        Filter playback to a recorded window
+    --pane PANE_ID        Filter playback to a single pane
+    --start TIMESTAMP     Seek to start time (HH:MM:SS, MM:SS, or seconds)
+    --end TIMESTAMP       Stop playback at timestamp
+    --mode MODE           auto (default), single, or session
+
+General Options:
+  --output PATH           Override output directory (default: PWD)
+  --name NAME             Custom bundle prefix (start only)
+  --json                  Machine-readable JSON output
+  --quiet                 Suppress standard informational output
+  --verbose               Debug diagnostics on stderr
+  version | help
+
+Notes:
+  - 'tmux pipe-pane -O' captures pane output (ANSI colors, SSH, TUIs);
+    it does not capture hidden password prompts or un-echoed keystrokes.
+  - Playback is read-only and never executes recorded commands or SSH.
+EOF
+}
+
+main() {
+    load_user_config
+
+    local flag_file=""
+    local flag_playback=0
+    local flag_speed="1x"
+    local -a passthrough=()
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -f)
+                [[ -n "${2:-}" ]] || die_usage "-f requires a .tmlog recording path"
+                flag_file="$2"
+                shift 2
+                ;;
+            --playback)
+                flag_playback=1
+                if [[ -n "${2:-}" && ! "${2:-}" == -* ]]; then
+                    flag_speed="$2"
+                    shift 2
+                else
+                    shift
+                fi
+                ;;
+            --json)    TMLOG_JSON=1; shift ;;
+            --quiet)   TMLOG_QUIET=1; shift ;;
+            --verbose) TMLOG_VERBOSE=1; shift ;;
+            --version|-V) cmd_version; exit 0 ;;
+            --help|-h)    cmd_help; exit 0 ;;
+            --) shift; passthrough+=("$@"); break ;;
+            *)
+                if [[ "$flag_playback" -eq 1 ]]; then
+                    passthrough+=("$1")
+                    shift
+                elif [[ "$1" == -* ]]; then
+                    die_usage "Unknown global option: $1 (run 'tmlog help' for usage)"
+                else
+                    break
+                fi
+                ;;
+        esac
+    done
+
+    if [[ "$flag_playback" -eq 1 ]]; then
+        [[ -n "$flag_file" ]] || die_usage "--playback requires -f <recording.tmlog>"
+        cmd_playback "$flag_file" --speed "$flag_speed" "${passthrough[@]}"
+        exit 0
+    fi
+
+    if [[ -n "$flag_file" ]]; then
+        die_usage "-f must be used with --playback"
+    fi
+
+    if [[ $# -eq 0 ]]; then
+        cmd_help
+        exit 0
+    fi
+
+    local subcmd="$1"
+    shift
+
+    case "$subcmd" in
+        start)    cmd_start "$@" ;;
+        stop)     cmd_stop "$@" ;;
+        status)   cmd_status "$@" ;;
+        list)     cmd_list "$@" ;;
+        show)     cmd_show "$@" ;;
+        playback) cmd_playback "$@" ;;
+        version)  cmd_version ;;
+        help)     cmd_help ;;
+        *) die_usage "Unknown command: $subcmd (run 'tmlog help' for usage)" ;;
+    esac
+}
+
+main "$@"

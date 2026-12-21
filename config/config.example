@@ -1,0 +1,15 @@
+# tmlog configuration example
+# Copy to: ~/.config/tmlog/config
+#
+# Note: Only simple KEY=VALUE assignments are parsed (no shell execution).
+
+# Override state directory (default: ${XDG_STATE_HOME:-$HOME/.local/state}/tmlog)
+# TMLOG_STATE_DIR=/home/user/.local/state/tmlog
+
+# Override default output directory.
+# Leave commented out to preserve the default behavior: recording into PWD.
+# TMLOG_DEFAULT_OUTPUT=/path/to/recordings
+
+# Default verbosity (0 or 1)
+# TMLOG_QUIET=0
+# TMLOG_VERBOSE=0
