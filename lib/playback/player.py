@@ -300,6 +300,7 @@ class TmuxSessionReconstructor:
         self.pane_map: dict[str, tuple[str, str, int]] = {}
         # Map recorded window_id -> live_window_id
         self.win_map: dict[str, str] = {}
+        self.pending_windows: dict[str, str] = {}
         self.created = False
         self.ctrl_fifo = os.path.join(self.tmp_dir, "ctrl.fifo")
         self.ctrl_fd = -1
@@ -460,17 +461,24 @@ class TmuxSessionReconstructor:
         if etype == "window_created":
             rec_wid = ev["window_id"]
             if rec_wid not in self.win_map:
-                res = self._tmux("new-window", "-t", self.play_session, "-n", ev.get("window_name", "win"), "-P", "-F", "#{window_id}")
-                if res.returncode == 0:
-                    self.win_map[rec_wid] = res.stdout.strip()
+                self.pending_windows[rec_wid] = ev.get("window_name", "win")
         elif etype == "pane_created":
             rec_pid = ev["pane_id"]
             rec_wid = ev["window_id"]
-            if rec_pid not in self.pane_map and rec_wid in self.win_map:
-                fifo, cmd = self._make_inert_pane_cmd(rec_pid)
-                res = self._tmux("split-window", "-t", self.win_map[rec_wid], "-P", "-F", "#{pane_id}", cmd)
-                if res.returncode == 0:
-                    self.pane_map[rec_pid] = (res.stdout.strip(), fifo, self._open_fifo(fifo))
+            if rec_pid not in self.pane_map:
+                if rec_wid in self.pending_windows:
+                    wname = self.pending_windows.pop(rec_wid)
+                    fifo, cmd = self._make_inert_pane_cmd(rec_pid)
+                    res = self._tmux("new-window", "-t", self.play_session, "-n", wname, "-P", "-F", "#{window_id}\t#{pane_id}", cmd)
+                    if res.returncode == 0 and "\t" in res.stdout:
+                        live_wid, live_pid = res.stdout.strip().split("\t", 1)
+                        self.win_map[rec_wid] = live_wid
+                        self.pane_map[rec_pid] = (live_pid, fifo, self._open_fifo(fifo))
+                elif rec_wid in self.win_map:
+                    fifo, cmd = self._make_inert_pane_cmd(rec_pid)
+                    res = self._tmux("split-window", "-t", self.win_map[rec_wid], "-P", "-F", "#{pane_id}", cmd)
+                    if res.returncode == 0:
+                        self.pane_map[rec_pid] = (res.stdout.strip(), fifo, self._open_fifo(fifo))
         elif etype == "pane_closed":
             rec_pid = ev["pane_id"]
             entry = self.pane_map.pop(rec_pid, None)
@@ -508,6 +516,7 @@ class TmuxSessionReconstructor:
                 pass
         self.pane_map.clear()
         self.win_map.clear()
+        self.pending_windows.clear()
         if self.created:
             self._tmux("kill-session", "-t", self.play_session)
             self.created = False
