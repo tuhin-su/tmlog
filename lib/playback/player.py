@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 import tty
 
@@ -287,25 +288,93 @@ def play_single_terminal(
 class TmuxSessionReconstructor:
     """Manages an isolated, read-only tmux playback session with inert FIFO panes."""
 
-    def __init__(self, socket: str, bundle_name: str, session_name: str):
-        self.socket = socket
+    def __init__(self, socket: str, bundle_name: str, session_name: str, isolated: bool = False):
+        self.tmp_dir = tempfile.mkdtemp(prefix="tmlog-play-")
+        os.chmod(self.tmp_dir, 0o700)
+        self.isolated = isolated
+        self.socket = os.path.join(self.tmp_dir, "play.sock") if isolated else socket
         self.bundle_name = bundle_name
         self.orig_session = session_name
         self.play_session = f"tmlog-play-{os.getpid()}"
-        self.tmp_dir = tempfile.mkdtemp(prefix="tmlog-play-")
-        os.chmod(self.tmp_dir, 0o700)
         # Map recorded pane_id -> (live_pane_id, fifo_path, open_fd)
         self.pane_map: dict[str, tuple[str, str, int]] = {}
         # Map recorded window_id -> live_window_id
         self.win_map: dict[str, str] = {}
         self.created = False
+        self.ctrl_fifo = os.path.join(self.tmp_dir, "ctrl.fifo")
+        self.ctrl_fd = -1
 
     def _tmux(self, *args: str) -> subprocess.CompletedProcess:
         cmd = ["tmux"]
+        if self.isolated:
+            cmd.extend(["-f", "/dev/null"])
         if self.socket:
             cmd.extend(["-S", self.socket])
         cmd.extend(args)
-        return subprocess.run(cmd, capture_output=True, text=True, check=False)
+        env = os.environ.copy()
+        if self.isolated:
+            env.pop("TMUX", None)
+            env.pop("TMUX_PANE", None)
+            env["TMUX_TMPDIR"] = self.tmp_dir
+        return subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
+
+    def setup_interactive_controls(self):
+        if not self.isolated:
+            return
+        if not os.path.exists(self.ctrl_fifo):
+            os.mkfifo(self.ctrl_fifo, 0o600)
+        self.ctrl_fd = os.open(self.ctrl_fifo, os.O_RDWR | os.O_NONBLOCK)
+        self._tmux("set-option", "-g", "status", "on")
+        self._tmux("set-option", "-g", "status-interval", "1")
+        self._tmux("set-option", "-g", "status-style", "bg=colour235,fg=colour255")
+        self._tmux("set-option", "-g", "status-left-length", "90")
+        self._tmux("set-option", "-g", "status-right-length", "80")
+        self._tmux("set-option", "-g", "status-right", " [Space:Pause  Left/Right:Seek  Up/Down:Speed  0:1x  Home/End  q:Quit] ")
+
+        bindings = [
+            ("Space", " "),
+            ("Up", "U"),
+            ("Down", "D"),
+            ("Left", "L"),
+            ("Right", "R"),
+            ("0", "0"),
+            ("Home", "H"),
+            ("End", "E"),
+            ("q", "q"),
+        ]
+        for key, code in bindings:
+            self._tmux("bind-key", "-T", "root", key, "run-shell", "-b", f"printf '%s' '{code}' > '{self.ctrl_fifo}'")
+
+    def update_status_bar(self, speed: float, pos_ms: int, dur_ms: int, status: str):
+        if not self.isolated or not self.created:
+            return
+        msg = f" tmlog Playback | {self.orig_session} | {speed:.2g}x | {fmt_ms(pos_ms)}/{fmt_ms(dur_ms)} | {status} "
+        self._tmux("set-option", "-t", self.play_session, "status-left", msg)
+
+    def poll_ctrl_key(self, timeout: float) -> str | None:
+        if self.ctrl_fd < 0:
+            if timeout > 0:
+                time.sleep(timeout)
+            return None
+        r, _, _ = select.select([self.ctrl_fd], [], [], max(0.0, timeout))
+        if not r:
+            return None
+        try:
+            data = os.read(self.ctrl_fd, 1)
+        except OSError:
+            return None
+        mapping = {
+            b" ": "SPACE",
+            b"U": "UP",
+            b"D": "DOWN",
+            b"L": "LEFT",
+            b"R": "RIGHT",
+            b"0": "ZERO",
+            b"H": "HOME",
+            b"E": "END",
+            b"q": "QUIT",
+        }
+        return mapping.get(data)
 
     def _make_inert_pane_cmd(self, rec_pane_id: str) -> tuple[str, str]:
         safe_id = rec_pane_id.replace("%", "p")
@@ -445,6 +514,14 @@ class TmuxSessionReconstructor:
 
     def cleanup(self):
         self.teardown_session()
+        if self.ctrl_fd >= 0:
+            try:
+                os.close(self.ctrl_fd)
+            except OSError:
+                pass
+            self.ctrl_fd = -1
+        if self.isolated:
+            self._tmux("kill-server")
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
 
@@ -469,10 +546,14 @@ def play_full_session(
     effective_end = end_ms if end_ms is not None else duration_ms
     session_name = manifest.get("session", "unknown")
 
-    recon = TmuxSessionReconstructor(tmux_socket, bundle_name, session_name)
+    isolated = interactive and (not keep_session)
+    recon = TmuxSessionReconstructor(tmux_socket, bundle_name, session_name, isolated=isolated)
     try:
         recon.setup_initial_layout(initial_snap)
-        if not interactive:
+        if interactive and isolated:
+            recon.setup_interactive_controls()
+            recon.update_status_bar(speed, start_ms, duration_ms, "PLAYING")
+        elif not interactive:
             sys.stdout.write(f"Playback tmux session: {recon.play_session}\n")
             sys.stdout.flush()
 
@@ -488,22 +569,27 @@ def play_full_session(
                 idx += 1
             return idx
 
-        pos_ms = start_ms
-        idx = seek_to(start_ms) if start_ms > 0 else 0
-        paused = False
-        last_tick = time.monotonic()
+        stop_flag = threading.Event()
 
-        with KeyReader(interactive) as keys:
-            while True:
+        def playback_loop():
+            nonlocal speed
+            pos_ms = start_ms
+            idx = seek_to(start_ms) if start_ms > 0 else 0
+            paused = False
+            last_tick = time.monotonic()
+            last_status_ts = 0.0
+
+            while not stop_flag.is_set():
+                now_wall = time.monotonic()
                 if idx >= len(timeline) or pos_ms > effective_end:
                     if not interactive:
                         break
-                    paused = True
-                    render_status_banner(bundle_name, session_name, speed, min(pos_ms, effective_end), duration_ms, "FINISHED")
-                elif paused:
-                    render_status_banner(bundle_name, session_name, speed, pos_ms, duration_ms, "PAUSED")
-                elif interactive:
-                    render_status_banner(bundle_name, session_name, speed, pos_ms, duration_ms, "PLAYING")
+                    if not paused:
+                        paused = True
+                        recon.update_status_bar(speed, min(pos_ms, effective_end), duration_ms, "FINISHED")
+                elif interactive and (now_wall - last_status_ts >= 0.4):
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "PAUSED" if paused else "PLAYING")
+                    last_status_ts = now_wall
 
                 if not paused and idx < len(timeline):
                     next_ts = timeline[idx][0]
@@ -512,11 +598,12 @@ def play_full_session(
                         if not interactive:
                             break
                         paused = True
+                        recon.update_status_bar(speed, pos_ms, duration_ms, "FINISHED")
                         continue
 
                     wait_s = max(0.0, (next_ts - pos_ms) / 1000.0 / speed)
                     slice_s = min(wait_s, 0.05) if interactive else wait_s
-                    key = keys.poll_key(slice_s)
+                    key = recon.poll_ctrl_key(slice_s) if interactive else (time.sleep(slice_s) or None)
                     now = time.monotonic()
                     if not paused:
                         pos_ms = min(next_ts, pos_ms + int((now - last_tick) * 1000.0 * speed))
@@ -532,40 +619,63 @@ def play_full_session(
                             idx += 1
                         continue
                 else:
-                    key = keys.poll_key(0.1)
+                    key = recon.poll_ctrl_key(0.1) if interactive else None
                     last_tick = time.monotonic()
 
                 if key == "QUIT":
+                    if isolated:
+                        recon._tmux("detach-client", "-s", recon.play_session)
                     break
                 elif key == "SPACE":
                     paused = not paused
                     last_tick = time.monotonic()
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "PAUSED" if paused else "PLAYING")
                 elif key == "UP":
                     speed = adjust_speed(speed, +1)
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "PAUSED" if paused else "PLAYING")
                 elif key == "DOWN":
                     speed = adjust_speed(speed, -1)
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "PAUSED" if paused else "PLAYING")
                 elif key == "ZERO":
                     speed = 1.0
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "PAUSED" if paused else "PLAYING")
                 elif key == "LEFT":
                     pos_ms = max(0, pos_ms - 5000)
                     idx = seek_to(pos_ms)
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "PAUSED" if paused else "PLAYING")
                 elif key == "RIGHT":
                     pos_ms = min(effective_end, pos_ms + 5000)
                     idx = seek_to(pos_ms)
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "PAUSED" if paused else "PLAYING")
                 elif key == "HOME":
                     pos_ms = 0
                     idx = seek_to(0)
                     paused = False
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "PLAYING")
                 elif key == "END":
                     pos_ms = effective_end
                     idx = seek_to(effective_end)
                     paused = True
+                    recon.update_status_bar(speed, pos_ms, duration_ms, "FINISHED")
 
-        if interactive and sys.stdout.isatty():
-            sys.stdout.write("\n")
-        elif keep_session:
-            # Allow inert FIFO readers to drain buffered output to tmux panes
-            time.sleep(0.25)
+        if interactive and isolated:
+            t = threading.Thread(target=playback_loop, daemon=True)
+            t.start()
+            attach_env = os.environ.copy()
+            attach_env.pop("TMUX", None)
+            attach_env.pop("TMUX_PANE", None)
+            attach_env["TMUX_TMPDIR"] = recon.tmp_dir
+            subprocess.run(
+                ["tmux", "-f", "/dev/null", "-S", recon.socket, "attach-session", "-t", recon.play_session],
+                env=attach_env,
+                check=False,
+            )
+            stop_flag.set()
+            t.join(timeout=1.0)
+        else:
+            playback_loop()
+            if keep_session:
+                time.sleep(0.25)
     finally:
         if not keep_session:
             recon.cleanup()
