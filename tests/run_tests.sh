@@ -96,12 +96,12 @@ tmux -f /dev/null -S "$SOCK" new-session -d -s "FailStation" -n "main" -x 120 -y
 PANE0="$(tmux -S "$SOCK" display-message -t FailStation:0.0 -p '#{pane_id}')"
 
 # ---------------------------------------------------------------------------
-# 1. Single-pane recording + PWD preservation + permissions
+# 1. Single-pane recording (--pane) + PWD preservation + permissions
 # ---------------------------------------------------------------------------
 DIR1="${TEST_ROOT}/investigation"
 mkdir -p "$DIR1"
 cd "$DIR1"
-m1_json="$(run_tmlog_in_tmux "$PANE0" start --json)"
+m1_json="$(run_tmlog_in_tmux "$PANE0" start --pane "$PANE0" --json)"
 b1_name="$(printf '%s' "$m1_json" | jq -r '.bundle_name')"
 b1_path="${DIR1}/${b1_name}"
 assert_eq "$(printf '%s' "$m1_json" | jq -r '.output_directory')" "$DIR1" "1a. Single-pane output_directory matches PWD"
@@ -134,8 +134,9 @@ SESS_DIR="${TEST_ROOT}/full_session"
 mkdir -p "$SESS_DIR"
 cd "$SESS_DIR"
 
-sess_json="$(run_tmlog_in_tmux "$PANE0" start --session --json)"
+sess_json="$(run_tmlog_in_tmux "$PANE0" start --json)"
 sess_bundle="${SESS_DIR}/$(printf '%s' "$sess_json" | jq -r '.bundle_name')"
+assert_eq "$(printf '%s' "$sess_json" | jq -r '.recording_mode')" "full-session" "2a. Default 'tmlog start' uses full-session mode"
 assert_eq "$(printf '%s' "$sess_json" | jq '.panes | length')" "5" "2-5. Full-session captured all 5 initial panes across splits & windows"
 
 # Drive output in multiple panes + ANSI colors + simulated SSH/PTY output

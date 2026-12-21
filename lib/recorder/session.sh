@@ -183,7 +183,7 @@ recorder_print_stopped() {
 }
 
 cmd_start() {
-    local target_mode="current" # current | pane | window | session
+    local target_mode="" # "" (defaults to session) | pane | window | session
     local target_val=""
     local output_arg=""
     local custom_name=""
@@ -192,20 +192,20 @@ cmd_start() {
         case "$1" in
             --pane)
                 [[ -n "${2:-}" ]] || die_usage "--pane requires a PANE_ID"
-                [[ "$target_mode" == "current" ]] || die_usage "Conflicting target flags: --pane cannot be combined with --$target_mode"
+                [[ -z "$target_mode" ]] || die_usage "Conflicting target flags: --pane cannot be combined with --$target_mode"
                 target_mode="pane"
                 target_val="$2"
                 shift 2
                 ;;
             --window)
                 [[ -n "${2:-}" ]] || die_usage "--window requires a WINDOW_INDEX"
-                [[ "$target_mode" == "current" ]] || die_usage "Conflicting target flags: --window cannot be combined with --$target_mode"
+                [[ -z "$target_mode" ]] || die_usage "Conflicting target flags: --window cannot be combined with --$target_mode"
                 target_mode="window"
                 target_val="$2"
                 shift 2
                 ;;
             --session)
-                [[ "$target_mode" == "current" ]] || die_usage "Conflicting target flags: --session cannot be combined with --$target_mode"
+                [[ -z "$target_mode" ]] || die_usage "Conflicting target flags: --session cannot be combined with --$target_mode"
                 target_mode="session"
                 shift
                 ;;
@@ -247,13 +247,9 @@ cmd_start() {
     trap 'state_lock_release' RETURN
     state_reconcile
 
+    [[ -z "$target_mode" ]] && target_mode="session"
+
     case "$target_mode" in
-        current)
-            local cur_pane
-            cur_pane="$(tmux_current_pane_id "$socket")"
-            [[ -n "$cur_pane" ]] || die "Unable to determine active tmux pane"
-            recorder_start_single "$socket" "$cur_pane" "$output_dir" "$custom_name"
-            ;;
         pane)
             recorder_start_single "$socket" "$target_val" "$output_dir" "$custom_name"
             ;;

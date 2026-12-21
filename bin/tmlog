@@ -111,7 +111,7 @@ Usage:
   tmlog -f <recording.tmlog> --playback [SPEED]
 
 Recording Commands:
-  start       Record active pane, --window INDEX, or full --session into PWD
+  start       Record full session (default), --window INDEX, or --pane ID into PWD
   stop        Stop active recording(s) (--pane, --window, --session, --all)
   status      Show currently active recordings
   list        List all tracked recordings

@@ -6,9 +6,9 @@
 
 - **PWD-First Recording**: `tmlog start` saves `.tmlog/` bundles into the invoking shell's `PWD` while keeping state in `~/.local/state/tmlog/`.
 - **Three Recording Scopes**:
-  - Single active pane (`tmlog start`)
+  - Full session by default (`tmlog start` or `tmlog start --session`) with dynamic tmux hook + event monitoring for new/closed windows, split panes, resizes, layout changes, and window/pane focus switches.
   - Window (`tmlog start --window 1`)
-  - Full session (`tmlog start --session`) with dynamic tmux hook + event monitoring for new/closed windows, split panes, resizes, layout changes, and window/pane focus switches.
+  - Single pane (`tmlog start --pane %0`)
 - **`.tmlog` Bundle Format**:
   - `manifest.json` (session metadata, windows, panes, streams, monotonic clock origin)
   - `events.jsonl` & `layouts.jsonl` (timestamped layout snapshots & structural events)
