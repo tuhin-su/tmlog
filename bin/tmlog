@@ -53,6 +53,7 @@ source "${TMLOG_LIB_DIR}/recorder/events.sh"
 source "${TMLOG_LIB_DIR}/recorder/pane.sh"
 source "${TMLOG_LIB_DIR}/recorder/window.sh"
 source "${TMLOG_LIB_DIR}/recorder/session.sh"
+source "${TMLOG_LIB_DIR}/recorder/join.sh"
 
 # Playback modules
 source "${TMLOG_LIB_DIR}/playback/timeline.sh"
@@ -113,6 +114,7 @@ Usage:
 Recording Commands:
   start       Record full session (default), --window INDEX, or --pane ID into PWD
   stop        Stop active recording(s) (--pane, --window, --session, --all)
+  join <ID>   Restore a stopped .tmlog session's last layout/output & append new work
   status      Show currently active recordings
   list        List all tracked recordings
   show [ID]   Show detailed metadata for a recording
@@ -146,6 +148,7 @@ main() {
 
     local flag_file=""
     local flag_playback=0
+    local flag_join=0
     local flag_speed="1x"
     local -a passthrough=()
 
@@ -165,6 +168,10 @@ main() {
                     shift
                 fi
                 ;;
+            --join)
+                flag_join=1
+                shift
+                ;;
             --json)    TMLOG_JSON=1; shift ;;
             --quiet)   TMLOG_QUIET=1; shift ;;
             --verbose) TMLOG_VERBOSE=1; shift ;;
@@ -172,7 +179,7 @@ main() {
             --help|-h)    cmd_help; exit 0 ;;
             --) shift; passthrough+=("$@"); break ;;
             *)
-                if [[ "$flag_playback" -eq 1 ]]; then
+                if [[ "$flag_playback" -eq 1 || "$flag_join" -eq 1 ]]; then
                     passthrough+=("$1")
                     shift
                 elif [[ "$1" == -* ]]; then
@@ -184,14 +191,24 @@ main() {
         esac
     done
 
+    if [[ "$flag_playback" -eq 1 && "$flag_join" -eq 1 ]]; then
+        die_usage "--playback and --join cannot be used together"
+    fi
+
     if [[ "$flag_playback" -eq 1 ]]; then
         [[ -n "$flag_file" ]] || die_usage "--playback requires -f <recording.tmlog>"
         cmd_playback "$flag_file" --speed "$flag_speed" "${passthrough[@]}"
         exit 0
     fi
 
+    if [[ "$flag_join" -eq 1 ]]; then
+        [[ -n "$flag_file" ]] || die_usage "--join requires -f <recording.tmlog>"
+        cmd_join "$flag_file" "${passthrough[@]}"
+        exit 0
+    fi
+
     if [[ -n "$flag_file" ]]; then
-        die_usage "-f must be used with --playback"
+        die_usage "-f must be used with --playback or --join"
     fi
 
     if [[ $# -eq 0 ]]; then
@@ -205,6 +222,7 @@ main() {
     case "$subcmd" in
         start)    cmd_start "$@" ;;
         stop)     cmd_stop "$@" ;;
+        join)     cmd_join "$@" ;;
         status)   cmd_status "$@" ;;
         list)     cmd_list "$@" ;;
         show)     cmd_show "$@" ;;

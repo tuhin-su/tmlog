@@ -385,5 +385,40 @@ tmux -S "$SOCK_DOOMED" kill-server
 assert_eq "$("$TMLOG_BIN" show "$doomed_id" --json | jq -r '.status')" "interrupted" "22a. Terminated server marked interrupted"
 assert_eq "$("$TMLOG_BIN" show "$doomed_id" --json | jq -r '.stop_reason')" "server_terminated" "22b. Stop reason is server_terminated"
 
+# ---------------------------------------------------------------------------
+# 23. Join existing stopped session, show last layout & output, append new work
+# ---------------------------------------------------------------------------
+join_json="$("$TMLOG_BIN" join "$sess_bundle" --tmux-socket "$SOCK" --detach --json)"
+assert_eq "$(printf '%s' "$join_json" | jq -r '.status')" "recording" "23a. Join reopened bundle status to recording"
+join_sess="$(tmux -S "$SOCK" list-sessions -F '#{session_name}' | grep '^tmlog-join-' | head -n 1)"
+if [[ -n "$join_sess" ]]; then
+    j_wins="$(tmux -S "$SOCK" list-windows -t "$join_sess" | wc -l)"
+    j_panes="$(tmux -S "$SOCK" list-panes -s -t "$join_sess" | wc -l)"
+    [[ "$j_wins" -eq 2 && "$j_panes" -eq 5 ]] \
+        && pass "23b. Joined session restored last layout ($j_wins windows, $j_panes panes)" \
+        || fail "23b. Joined session layout mismatch: windows=$j_wins panes=$j_panes"
+
+    j_cap=""
+    while IFS= read -r jp; do
+        j_cap+="$(tmux -S "$SOCK" capture-pane -t "$jp" -p)"$'\n'
+    done < <(tmux -S "$SOCK" list-panes -s -t "$join_sess" -F '#{pane_id}')
+    [[ "$j_cap" == *"P0_MASTER"* && "$j_cap" == *"SSH_SIMULATED_BANNER"* ]] \
+        && pass "23c. Joined panes displayed previous terminal output" \
+        || fail "23c. Joined panes missing previous terminal output"
+
+    first_jp="$(tmux -S "$SOCK" list-panes -s -t "$join_sess" -F '#{pane_id}' | head -n 1)"
+    tmux -S "$SOCK" send-keys -t "$first_jp" "echo JOIN_APPENDED_WORK" Enter
+    sleep 0.4
+    TMUX="${SOCK},1,0" TMUX_PANE="$first_jp" "$TMLOG_BIN" stop --session --quiet
+    assert_eq "$(jq -r '.status' "${sess_bundle}/manifest.json")" "stopped" "23d. Joined session stopped cleanly"
+
+    comb_out="$("$TMLOG_BIN" playback "$sess_bundle" --mode single --pane "$PANE0" --speed 10x --no-interactive)"
+    [[ "$comb_out" == *"P0_MASTER"* && "$comb_out" == *"JOIN_APPENDED_WORK"* ]] \
+        && pass "23e. Combined bundle replays both original and appended work" \
+        || fail "23e. Combined bundle missing original or appended output"
+else
+    fail "23. Failed to create joined tmux session"
+fi
+
 printf '\nResults: %d passed, %d failed\n' "$PASS_COUNT" "$FAIL_COUNT"
 [[ "$FAIL_COUNT" -eq 0 ]]

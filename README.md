@@ -18,6 +18,9 @@
   - `tmlog -f recording.tmlog --playback [SPEED]` (`0.25x`, `0.5x`, `1x`, `2x`, `3x`, `5x`, `10x`)
   - Reconstructs full multi-window, split-pane tmux layouts in an isolated, read-only playback session using inert FIFO renderers (never executes recorded commands or SSH).
   - Interactive controls: `Space` (pause/resume), `Left`/`Right` (rewind/forward 5s), `Up`/`Down` (speed), `0` (1x), `Home`/`End` (restart/end), `q` (quit).
+- **Join & Resume Existing Sessions**:
+  - `tmlog join <recording.tmlog | rec-ID>` (or `tmlog -f recording.tmlog --join`)
+  - Restores the last recorded window/split-pane layout with previous terminal output, drops into live interactive shells, and appends all new work and layout changes to the same `.tmlog` bundle.
 
 ## Recording Limitations
 

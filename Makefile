@@ -16,7 +16,7 @@ test:
 
 lint:
 	@bash -n bin/tmlog lib/*/*.sh install.sh uninstall.sh tests/*.sh
-	@python3 -m py_compile lib/recorder/*.py lib/playback/*.py
+	@python3 -m py_compile lib/format/*.py lib/recorder/*.py lib/playback/*.py
 	@if command -v shellcheck >/dev/null 2>&1; then \
 		shellcheck -x bin/tmlog lib/*/*.sh install.sh uninstall.sh tests/*.sh; \
 	fi

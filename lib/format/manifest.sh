@@ -207,3 +207,31 @@ PYEOF
     chmod 0600 -- "$tmp"
     mv -f -- "$tmp" "$manifest_path"
 }
+
+# Reopen manifest.json when joining/resuming an existing .tmlog bundle
+manifest_resume() {
+    local bundle_path="$1"
+    local new_start_mono_ns="$2"
+    local manifest_path="${bundle_path}/manifest.json"
+    [[ -f "$manifest_path" ]] || return 1
+
+    local tmp
+    tmp="$(umask 077 && mktemp "${manifest_path}.tmp.XXXXXX")"
+
+    python3 - "$manifest_path" "$tmp" "$new_start_mono_ns" <<'PYEOF'
+import json, sys
+src, dst, new_ns = sys.argv[1:4]
+with open(src, "r", encoding="utf-8") as f:
+    data = json.load(f)
+data["status"] = "recording"
+data["ended_at"] = None
+data["stop_reason"] = None
+data["start_monotonic_ns"] = int(new_ns)
+with open(dst, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+PYEOF
+
+    chmod 0600 -- "$tmp"
+    mv -f -- "$tmp" "$manifest_path"
+}
